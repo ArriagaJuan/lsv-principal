@@ -17,6 +17,20 @@ def hz_a_velocidad_kmh(frecuencia_hz, diametro_m, marcas_por_vuelta):
     return f * pi * d * 3.6 / marks
 
 
+def hz_a_velocidad_m_min(frecuencia_hz, diametro_m, marcas_por_vuelta):
+    """Convierte pulsos/s de una rueda a velocidad lineal en m/min."""
+    return hz_a_velocidad_kmh(frecuencia_hz, diametro_m, marcas_por_vuelta) * (1000 / 60)
+
+
+def rpm_a_velocidad_m_min(rpm, diametro_m):
+    """Convierte RPM de un rodillo a velocidad lineal en m/min."""
+    from math import pi, isfinite
+    speed, diameter = float(rpm), float(diametro_m)
+    if not all(map(isfinite, (speed, diameter))) or speed < 0 or diameter <= 0:
+        raise ValueError('RPM o diámetro inválidos')
+    return speed * pi * diameter
+
+
 def resumen_velocidad_m_min(datos):
     """Estadística descriptiva; no se calcula incertidumbre metrológica."""
     values = [float(x) for x in datos]

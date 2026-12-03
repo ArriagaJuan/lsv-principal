@@ -7,6 +7,7 @@ El Arduino debe tener cargado trigger_ttl_controller.ino.
 """
 
 import queue
+import re
 import threading
 import time
 import tkinter as tk
@@ -22,6 +23,20 @@ except ImportError as exc:
 
 
 BAUDRATE = 9600
+TTL_V1_PONG = "PONG"
+KISTLER_V2_PONG = "PONG,KISTLER_TRIGGER_V2"
+TTL_V1_STATUS = re.compile(
+    r"^STATUS,D12=[01],D10=[01],BUZZER=[01],P12_ACTIVE=[01],P10_ACTIVE=[01]$"
+)
+
+
+def identify_firmware(reply: str) -> str | None:
+    """Devuelve el modo solo ante una identificación exacta del firmware."""
+    if reply == TTL_V1_PONG:
+        return "ttl_v1"
+    if reply == KISTLER_V2_PONG:
+        return "kistler_v2"
+    return None
 
 
 def to_microseconds(value: str, unit: str) -> int:
@@ -57,6 +72,8 @@ class TriggerTTLApp(tk.Tk):
         self.reader_thread = None
         self.stop_reader = threading.Event()
         self.rx_queue = queue.Queue()
+        self.device_mode = None
+        self.physical_controls = []
 
         self.port_var = tk.StringVar()
         self.connection_var = tk.StringVar(value="Desconectado")
@@ -123,10 +140,12 @@ class TriggerTTLApp(tk.Tk):
             state="readonly",
             width=7,
         ).grid(row=1, column=3, **pad)
-        ttk.Button(pulse, text="HIGH", command=lambda: self.manual_out(12, 1)).grid(
+        out12_high = ttk.Button(pulse, text="HIGH", command=lambda: self.manual_out(12, 1))
+        out12_high.grid(
             row=1, column=4, **pad
         )
-        ttk.Button(pulse, text="LOW", command=lambda: self.manual_out(12, 0)).grid(
+        out12_low = ttk.Button(pulse, text="LOW", command=lambda: self.manual_out(12, 0))
+        out12_low.grid(
             row=1, column=5, **pad
         )
 
@@ -142,10 +161,12 @@ class TriggerTTLApp(tk.Tk):
             state="readonly",
             width=7,
         ).grid(row=2, column=3, **pad)
-        ttk.Button(pulse, text="HIGH", command=lambda: self.manual_out(10, 1)).grid(
+        out10_high = ttk.Button(pulse, text="HIGH", command=lambda: self.manual_out(10, 1))
+        out10_high.grid(
             row=2, column=4, **pad
         )
-        ttk.Button(pulse, text="LOW", command=lambda: self.manual_out(10, 0)).grid(
+        out10_low = ttk.Button(pulse, text="LOW", command=lambda: self.manual_out(10, 0))
+        out10_low.grid(
             row=2, column=5, **pad
         )
 
@@ -158,9 +179,14 @@ class TriggerTTLApp(tk.Tk):
         )
         self.fire_button.grid(row=4, column=0, columnspan=4, sticky="ew", padx=10, pady=10)
 
-        ttk.Button(pulse, text="Reset salidas", command=self.reset_outputs).grid(
+        self.reset_button = ttk.Button(pulse, text="Reset salidas", command=self.reset_outputs)
+        self.reset_button.grid(
             row=4, column=4, columnspan=2, sticky="ew", padx=10, pady=10
         )
+        self.buzzer_test_button = None
+        self.physical_controls = [out12_high, out12_low, out10_high, out10_low,
+                                  self.fire_button, self.reset_button]
+        self._set_physical_controls(False)
 
         buzzer = ttk.LabelFrame(self, text="Buzzer - pin 13")
         buzzer.pack(fill="x", padx=12, pady=6)
@@ -182,9 +208,12 @@ class TriggerTTLApp(tk.Tk):
             state="readonly",
             width=7,
         ).grid(row=1, column=2, **pad)
-        ttk.Button(buzzer, text="Probar buzzer", command=self.test_buzzer).grid(
+        self.buzzer_test_button = ttk.Button(buzzer, text="Probar buzzer", command=self.test_buzzer)
+        self.buzzer_test_button.grid(
             row=1, column=3, **pad
         )
+        self.physical_controls.append(self.buzzer_test_button)
+        self._set_physical_controls(False)
 
         log_frame = ttk.LabelFrame(self, text="Monitor serial")
         log_frame.pack(fill="both", expand=True, padx=12, pady=(6, 12))
@@ -244,6 +273,8 @@ class TriggerTTLApp(tk.Tk):
             # Arduino UNO suele reiniciarse al abrir el puerto.
             time.sleep(1.8)
             self.ser.reset_input_buffer()
+            self.device_mode = None
+            self._set_physical_controls(False)
 
             self.stop_reader.clear()
             self.reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
@@ -253,6 +284,7 @@ class TriggerTTLApp(tk.Tk):
             self.connect_button.configure(text="Desconectar")
             self.append_log(f"Conectado a {port}")
             self.send_command("PING")
+            self.connection_var.set(f"Puerto abierto en {port}; identificando firmware…")
         except Exception as exc:
             if self.ser:
                 try:
@@ -271,6 +303,8 @@ class TriggerTTLApp(tk.Tk):
             except Exception:
                 pass
         self.ser = None
+        self.device_mode = None
+        self._set_physical_controls(False)
         self.connection_var.set("Desconectado")
         self.connect_button.configure(text="Conectar")
         self.append_log("Puerto desconectado")
@@ -293,7 +327,30 @@ class TriggerTTLApp(tk.Tk):
     def _drain_rx_queue(self):
         try:
             while True:
-                self.append_log("Arduino > " + self.rx_queue.get_nowait())
+                line = self.rx_queue.get_nowait()
+                self.append_log("Dispositivo > " + line)
+                if line.startswith("PONG"):
+                    self.device_mode = identify_firmware(line)
+                    if self.device_mode == "ttl_v1":
+                        self.device_mode = "ttl_v1_pending_status"
+                        self.connection_var.set("TTL V1 responde; validando estado del firmware…")
+                        self.send_command("STATUS")
+                    elif self.device_mode == "kistler_v2":
+                        self.connection_var.set("Kistler V2 reconocido; esta herramienta no acciona sus salidas")
+                        self._set_physical_controls(False)
+                    else:
+                        self.connection_var.set("Firmware desconocido; controles físicos bloqueados")
+                        self._set_physical_controls(False)
+                elif line.startswith("STATUS,") and self.device_mode == "ttl_v1_pending_status":
+                    if TTL_V1_STATUS.fullmatch(line):
+                        port = self._selected_port().split(" — ", 1)[0]
+                        self.device_mode = "ttl_v1"
+                        self.connection_var.set(f"TTL V1 reconocido en {port}; controles habilitados")
+                        self._set_physical_controls(True)
+                    else:
+                        self.device_mode = "unknown"
+                        self.connection_var.set("Respuesta STATUS no reconocida; controles bloqueados")
+                        self._set_physical_controls(False)
         except queue.Empty:
             pass
         self.after(50, self._drain_rx_queue)
@@ -301,9 +358,19 @@ class TriggerTTLApp(tk.Tk):
     def send_command(self, command: str):
         if not self.ser or not self.ser.is_open:
             raise RuntimeError("Arduino no está conectado.")
+        is_probe = command == "PING" or (
+            command == "STATUS" and self.device_mode == "ttl_v1_pending_status"
+        )
+        if not is_probe and self.device_mode != "ttl_v1":
+            raise RuntimeError("Controles bloqueados: primero debe reconocerse exactamente el firmware TTL V1.")
         self.ser.write((command + "\n").encode("ascii"))
         self.ser.flush()
         self.append_log("PC > " + command)
+
+    def _set_physical_controls(self, enabled: bool):
+        state = "normal" if enabled and self.device_mode == "ttl_v1" else "disabled"
+        for widget in self.physical_controls:
+            widget.configure(state=state)
 
     def fire_pulse(self):
         try:
