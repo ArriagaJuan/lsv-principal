@@ -53,6 +53,80 @@ class SerialDevice:
                     time.sleep(0.005)
             return response.decode("ascii", errors="replace").strip()
 
+    def query_laser_raw(self, command, expected_bytes, timeout=1.0):
+        """Envía una consulta ASCII y recibe una respuesta binaria de tamaño fijo."""
+        if not self.connected:
+            raise RuntimeError("El lector RS-232 no está conectado")
+        expected_bytes = int(expected_bytes)
+        with self.lock:
+            self.port.reset_input_buffer()
+            self.port.write((command + "\r").encode("ascii"))
+            self.port.flush()
+            deadline = time.monotonic() + float(timeout)
+            response = bytearray()
+            previous_timeout = self.port.timeout
+            bounded_timeout = max(0.001, float(timeout))
+            if previous_timeout is not None:
+                bounded_timeout = min(float(previous_timeout), bounded_timeout)
+            self.port.timeout = bounded_timeout
+            try:
+                while len(response) < expected_bytes and time.monotonic() < deadline:
+                    chunk = self.port.read(expected_bytes - len(response))
+                    if chunk:
+                        response.extend(chunk)
+            finally:
+                self.port.timeout = previous_timeout
+            if len(response) != expected_bytes:
+                raise TimeoutError(
+                    f"Respuesta binaria incompleta del LSV: {len(response)}/{expected_bytes} bytes"
+                )
+            return bytes(response)
+
+    def start_laser_stream(self, command):
+        if not self.connected:
+            raise RuntimeError("El lector RS-232 no está conectado")
+        with self.lock:
+            self.port.reset_input_buffer()
+            self.port.write((command + "\r").encode("ascii"))
+            self.port.flush()
+
+    def stop_laser_stream(self):
+        if not self.connected:
+            raise RuntimeError("El lector RS-232 no está conectado")
+        self.request_stop_laser_stream()
+        self.finish_stop_laser_stream()
+
+    def request_stop_laser_stream(self):
+        if not self.connected:
+            raise RuntimeError("El lector RS-232 no está conectado")
+        with self.lock:
+            self.port.write(b"SA:STOP\r")
+            self.port.flush()
+
+    def finish_stop_laser_stream(self):
+        if not self.connected:
+            raise RuntimeError("El lector RS-232 no está conectado")
+        time.sleep(0.05)
+        with self.lock:
+            self.port.reset_input_buffer()
+
+    def read_laser_stream_raw(self, expected_bytes, timeout=1.0):
+        if not self.connected:
+            raise RuntimeError("El lector RS-232 no está conectado")
+        expected_bytes = int(expected_bytes)
+        with self.lock:
+            deadline = time.monotonic() + float(timeout)
+            response = bytearray()
+            while len(response) < expected_bytes and time.monotonic() < deadline:
+                chunk = self.port.read(expected_bytes - len(response))
+                if chunk:
+                    response.extend(chunk)
+            if len(response) != expected_bytes:
+                raise TimeoutError(
+                    f"Muestra binaria incompleta del LSV: {len(response)}/{expected_bytes} bytes"
+                )
+            return bytes(response)
+
     def close(self):
         with self.lock:
             if self.port is not None:

@@ -24,3 +24,7 @@ respaldos_jsonl/
 .idea/
 Thumbs.db
 .DS_Store
+
+build/
+dist/
+entrega_exe/

@@ -66,11 +66,17 @@ def mask_reset_transients(times, values, display_times=None, cutoff_seconds=2.0)
 def continuity_report(times, expected_period, gap_factor=3.0):
     """Distingue falta de muestras y períodos anormales de adquisición."""
     expected_period = float(expected_period)
-    if expected_period <= 0:
+    gap_factor = float(gap_factor)
+    if not math.isfinite(expected_period) or expected_period <= 0:
         raise ValueError("Período esperado inválido")
+    if not math.isfinite(gap_factor) or gap_factor <= 0:
+        raise ValueError("Factor de brecha inválido")
+    normalized_times = [float(value) for value in times]
+    if not all(math.isfinite(value) for value in normalized_times):
+        raise ValueError("Los tiempos deben ser finitos")
     gaps = []
-    for i in range(1, len(times)):
-        delta = float(times[i]) - float(times[i - 1])
+    for i in range(1, len(normalized_times)):
+        delta = normalized_times[i] - normalized_times[i - 1]
         if delta <= 0 or delta > expected_period * float(gap_factor):
             gaps.append({"index": i, "delta_s": delta})
-    return {"sample_count": len(times), "gaps": gaps, "gap_count": len(gaps)}
+    return {"sample_count": len(normalized_times), "gaps": gaps, "gap_count": len(gaps)}

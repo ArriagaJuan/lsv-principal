@@ -25,28 +25,34 @@ class AcquisitionPlan:
         self.attempts = []
         self.state = "idle"
         self._attempt_started = None
+        self._attempt_cycle = None
+        self._attempt_number = None
 
     @property
     def active(self):
         return self.state == "running" and self._attempt_started is not None
 
-    def start_attempt(self):
+    def start_attempt(self, *, cycle=None, attempt=None):
         if self.active:
             raise RuntimeError("Ya existe un intento activo.")
         if self.current_cycle > self.total_cycles:
             raise RuntimeError("El plan ya terminó.")
         self.current_attempt += 1
         self._attempt_started = self._now()
+        self._attempt_cycle = int(cycle) if cycle is not None else self.current_cycle
+        self._attempt_number = int(attempt) if attempt is not None else self.current_attempt
         self.state = "running"
 
     def _close_attempt(self, status, reason=""):
         if not self.active:
             return None
         elapsed = max(0.0, self._now() - self._attempt_started)
-        result = Attempt(self.current_cycle, self.current_attempt, status, reason,
+        result = Attempt(self._attempt_cycle, self._attempt_number, status, reason,
                          self.duration_seconds, elapsed)
         self.attempts.append(result)
         self._attempt_started = None
+        self._attempt_cycle = None
+        self._attempt_number = None
         return result
 
     def interrupt(self, reason):
